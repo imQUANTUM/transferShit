@@ -56,10 +56,18 @@ function qrOf(text) {
 let trying = null, mine = null, theirs = null, tries = 0;
 const freshCode = () => String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, "0");
 const pretty = code => code.slice(0, 3) + " " + code.slice(3);
+const NONET = "Internet nahi mil raha. Dono phone par internet on karo. Office ya hotel ka Wi-Fi code ko rok sakta hai, tab mobile data ya neeche se QR use karo.";
 const NOPATH = "Connection nahi bana. Dekho ki dono phone same Wi-Fi ya hotspot par hain, aur VPN band hai.";
 const LOST = "Connection toot gaya. Jo files baaki hain wo wahin se aage chalengi.";
 const drop = l => { if (trying === l) trying = null; if (l) l.close(); };
-const giveUp = l => { if (trying === l && l) { drop(l); if (!link) l.onfail(); } };       // ye koshish nahi bani: user ko batao
+const giveUp = l => { if (trying === l && l) { report = why(l); drop(l); if (!link) l.onfail(); } };       // ye koshish nahi bani: user ko batao
+
+/* Jud na paaye to wajah samajhne ke liye: kaunse raaste mile (poora address nahi dikhate) */
+let report = "";
+function why(l) {
+  const kinds = d => [...((d && d.sdp) || "").matchAll(/^a=candidate:\S+ \d (\w+) \d+ (\S+)/gm)].map(m => /\.local$/.test(m[2]) ? "chhupa" : m[2].includes(":") ? "ipv6" : m[2].split(".").slice(0, 2).join(".") + ".x.x").join(", ") || "koi nahi";
+  return `${DEVICE}, ${(mine ? mine.brokers.filter(b => b.ready).length : 0)} server chalu\nYe phone: ${kinds(l.main.localDescription)}\nDusra phone: ${kinds(l.main.remoteDescription)}\nHaalat: ${l.main.iceConnectionState}, ${l.main.connectionState}`;
+}
 
 /* Shuru ki screen: upar is phone ka code, neeche dusre ka code dalne ki jagah */
 function home(problem) {
@@ -79,7 +87,7 @@ function home(problem) {
     state.textContent = room.online ? "Dusre phone par yahi website kholo aur ye code dalo." : "Code chalu ho raha hai, ek pal ruko.";
   };
   room.addEventListener("state", paintState); paintState();
-  setTimeout(() => { if (at === turn && !room.online) state.textContent = "Internet nahi mil raha. Jodne ke liye dono phone par internet chahiye, ya neeche se QR use karo."; }, 9000);
+  setTimeout(() => { if (at === turn && !room.online) state.textContent = NONET; }, 9000);
   const share = button("Website ka link bhejo", "plain", async () => {
     const url = `${HOME}#c=${mine.code}`;
     try { if (navigator.share) await navigator.share({ url }); else { await navigator.clipboard.writeText(url); share.textContent = "Link copy ho gaya"; } } catch (e) { /* user ne band kar diya */ }
@@ -116,7 +124,7 @@ function newLink() {
 
 /* ---------- is phone ka code: koi dusra phone ise dale to jawab do ---------- */
 function listen() {
-  const room = mine = new Room(freshCode(), transfer.me, true); let last = {};
+  const room = mine = new Room(freshCode(), transfer.me); let last = {};
   room.addEventListener("msg", async e => {
     const m = e.detail;
     if (m.t !== "offer" || typeof m.sdp !== "string") return;
@@ -140,7 +148,7 @@ async function join(code) {
   const at = ++turn; show(false); working("Dusra phone dhoondh raha hoon", "Code " + pretty(code));
   if (!theirs || theirs.code !== code) {
     if (theirs) theirs.close();
-    const room = theirs = new Room(code, transfer.me, false);
+    const room = theirs = new Room(code, transfer.me);
     room.addEventListener("msg", async e => {
       const m = e.detail; if (m.to !== transfer.me || theirs !== room) return;
       if (m.t === "busy") return home("Wo phone abhi kisi aur se juda hua hai.");
@@ -153,7 +161,7 @@ async function join(code) {
     });
   }
   const room = theirs;
-  if (!await room.whenOnline(12000)) { if (at === turn) tries ? rejoin() : home("Internet nahi mil raha. Dono phone par internet on karo, ya neeche se QR use karo."); return; }
+  if (!await room.whenOnline(12000)) { if (at === turn) tries ? rejoin() : home(NONET); return; }
   if (at !== turn) return;
   const l = newLink(), sdp = await l.offer();
   for (let i = 0; i < 8 && trying === l && !l.got; i++) { room.send({ t: "offer", sdp }); await new Promise(r => setTimeout(r, 1500)); }
@@ -179,6 +187,7 @@ function stuck(again) {
     note("Dekho ki dono phone same Wi-Fi ya hotspot par hain, aur VPN band hai."),
     note("Hotspot Android ka hai to us Android phone par ye button dabao. Camera ki permission milne par hi browser hotspot ka address batata hai. Koi photo nahi li jaati."),
     button("Permission do aur dobara jodo", "go", async () => { try { closeCamera(); await openCamera(); } catch (e) { /* bina permission ke bhi ek baar aur try */ } working("Dobara jod raha hoon", "Ek pal ruko."); again(); }),
+    help("Phir bhi nahi juda? Ye screenshot bhejo", el("pre", { textContent: report })),
     button("Wapas", "plain", () => home()));
 }
 
