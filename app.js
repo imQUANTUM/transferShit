@@ -56,7 +56,7 @@ function qrOf(text) {
 let trying = null, mine = null, theirs = null, tries = 0;
 const freshCode = () => String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, "0");
 const pretty = code => code.slice(0, 3) + " " + code.slice(3);
-const NONET = "Internet nahi mil raha. Dono phone par internet on karo. Office ya hotel ka Wi-Fi code ko rok sakta hai, tab mobile data ya neeche se QR use karo.";
+const NONET = "Internet nahi mil raha. Dono phone par internet on karo. Office ya hotel ka Wi-Fi ise rok sakta hai, tab mobile data use karo, ya neeche 'Internet bilkul nahi hai' dekho.";
 const NOPATH = "Connection nahi bana. Dekho ki dono phone same Wi-Fi ya hotspot par hain, aur VPN band hai.";
 const LOST = "Connection toot gaya. Jo files baaki hain wo wahin se aage chalengi.";
 const drop = l => { if (trying === l) trying = null; if (l) l.close(); };
@@ -84,7 +84,7 @@ function home(problem) {
   };
   const at = turn, room = mine, paintState = () => {
     if (at !== turn) return room.removeEventListener("state", paintState);
-    state.textContent = room.online ? "Dusre phone par yahi website kholo aur ye code dalo." : "Code chalu ho raha hai, ek pal ruko.";
+    state.textContent = room.online ? "Dusre phone ke Camera se ye QR scan karo, ya wahan website khol kar code dalo." : "Code chalu ho raha hai, ek pal ruko.";
   };
   room.addEventListener("state", paintState); paintState();
   setTimeout(() => { if (at === turn && !room.online) state.textContent = NONET; }, 9000);
@@ -93,14 +93,14 @@ function home(problem) {
     try { if (navigator.share) await navigator.share({ url }); else { await navigator.clipboard.writeText(url); share.textContent = "Link copy ho gaya"; } } catch (e) { /* user ne band kar diya */ }
   });
   card.replaceChildren(...(problem ? [el("p", { className: "bad", textContent: problem, role: "alert" })] : []),
-    title("Is phone ka code"), digits, state, share,
-    el("hr"), title("Ya dusre phone ka code dalo"), input,
+    title("Is phone ka code"), digits, qrOf(`${HOME}#c=${mine.code}`), state, share,
+    el("hr"), title("Ya dusre phone ka code dalo"), input, button("Ya uska QR scan karo", "go", guestScan),
     note("Dono phone same Wi-Fi par hone chahiye, ya ek phone dusre ke hotspot par."),
     help("Wi-Fi nahi hai? Hotspot se jodo",
       note("iPhone ka hotspot: Settings > Personal Hotspot on karo, phir dusre phone ko us Wi-Fi se jodo."),
       note("Android ka hotspot: Settings > Hotspot on karo, 5 GHz band chuno (fast hota hai), phir dusre phone ko us Wi-Fi se jodo."),
       note("Files seedha phone se phone jaati hain, isliye transfer mein mobile data nahi lagta.")),
-    help("Internet nahi chal raha? QR se jodo", button("QR dikhao", "go", hostSide), button("QR scan karo", "go", () => guestScan())));
+    help("Internet bilkul nahi hai?", note("Tab dono phone ko ek dusre ka QR scan karna padta hai. Ek phone par ye button dabao, dusre par upar wala QR scan karo."), button("Bina internet wala QR", "go", hostSide)));
 }
 const working = (big, small) => card.replaceChildren(title(big), note(small), button("Wapas", "plain", () => home()));
 
@@ -228,8 +228,18 @@ async function guestScan() {
   card.replaceChildren(title("Camera ki permission do"));
   try { await openCamera(); } catch (e) { return at === turn && home("Camera nahi khula. Phone ke normal Camera app se dusre phone ka QR scan karo."); }
   if (at !== turn) return closeCamera();
-  card.replaceChildren(title("Dusre phone ka QR scan karo"), viewfinder(async text => { const c = codeIn(text, "o"); if (!c) return false; guestSide(c); return true; }), button("Wapas", "plain", () => home()));
+  card.replaceChildren(title("Dusre phone ka QR scan karo"), viewfinder(async text => {
+    const code = (/#c=(\d{6})$/.exec(text) || [])[1], offline = codeIn(text, "o");
+    if (code) join(code); else if (offline) guestSide(offline); else return false;
+    return true;
+  }), button("Wapas", "plain", () => home()));
 }
+
+/* Ek phone par website ka purana version khula hai: dono ka tareeka alag hai, files kharab ho sakti hain */
+transfer.addEventListener("oldversion", () => {
+  const l = link; link = null; if (theirs) { theirs.close(); theirs = null; } if (l) l.close();
+  home("Ek phone par website ka purana version khula hai. Dono phone par page refresh karo, phir dobara jodo.");
+});
 
 function show(on) {
   document.body.classList.toggle("on", on);
@@ -250,6 +260,7 @@ class Rate {
     if (log.length && done < log[log.length - 1][1]) log.length = 0;
     log.push([t, done]); while (log.length > 2 && t - log[0][0] > 4000) log.shift();
     const ms = t - log[0][0], rate = (done - log[0][1]) / Math.max(1, ms) * 1000;
+    this.rate = ms > 3500 ? rate : 0;
     return ms > 1200 && rate > 0 ? `, ${size(rate)}/s, ${left((total - done) / rate)}` : "";
   }
 }
@@ -274,6 +285,7 @@ function draw() {
   else { outRate = new Rate(); view = done ? { icon: TICK, big: `${count(done)} pahunch gayi`, small: "Ab dusre phone par Save dabao. Aur bhejni ho to yahan tap karo.", part: 1 } : { icon: PLUS, big: "Photos, videos ya files chuno", small: "Bhejte waqt dono phone ki screen on rakho" }; }
   paint($("#send"), view); $("#pick").setAttribute("aria-label", view.big + ". " + view.small);
   $("#stop").hidden = !busy.length;
+  if ([outRate.rate, inRate.rate].some(r => r > 0 && r < 12e6)) $("#slow").hidden = false;       // 12 MB/s se kam: speed badhane ke tareeke dikhao
   rows($("#trouble"), out.filter(f => f.state === "failed"), f => row(f, f.error, button("Dobara bhejo", "", () => transfer.retry(f))));
 
   const coming = got.filter(f => f.state === "coming"), box = $("#arriving"); box.hidden = !coming.length;
@@ -361,7 +373,7 @@ function handed() { const a = localStorage.getItem("pt-answer"); if (a && hostSi
 addEventListener("storage", e => { if (e.key === "pt-answer") handed(); });
 
 let queued = false;
-transfer.addEventListener("change", () => { if (!queued) { queued = true; setTimeout(() => { queued = false; draw(); }, 100); } });
+transfer.addEventListener("change", () => { if (!queued) { queued = true; setTimeout(() => { queued = false; draw(); }, 200); } });
 
 const offer = codeIn(location.hash, "o"), answer = codeIn(location.hash, "a"), code = (/#c=(\d{6})$/.exec(location.hash) || [])[1];
 if (location.hash) history.replaceState(null, "", HOME);

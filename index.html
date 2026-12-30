@@ -96,6 +96,7 @@ details p { max-width: 62ch; margin-bottom: 10px; }
 .card h3 { margin: 6px 0 0; font-size: 21px; font-weight: 700; line-height: 1.25; }
 .card input { width: 100%; font-size: 17px; padding: 12px 14px; border: 2px solid var(--ink); border-radius: 8px; background: #fff; }
 .bad { background: var(--yellow); color: var(--ink); padding: 14px 16px; border-radius: 8px; font-weight: 500; }
+#code + #qr { width: min(210px, 56vw); height: min(210px, 56vw); margin: 2px 0; }
 #code { font-size: clamp(56px, 19vw, 92px); font-weight: 800; line-height: 1; letter-spacing: .01em; color: var(--blue); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .card #enter { font-size: 40px; font-weight: 700; letter-spacing: .06em; text-align: center; min-height: 72px; font-variant-numeric: tabular-nums; }
 .card #enter::placeholder { color: rgba(16, 27, 59, .28); }
@@ -131,6 +132,12 @@ body.on { background: var(--yellow); }
     <div class="lane-head"><h2 id="h-out">Bhejo</h2><button id="stop" type="button" hidden>Roko</button></div>
     <label class="send" id="send"><input id="pick" type="file" multiple><div class="face"></div><div class="face full" aria-hidden="true"></div></label>
     <ul class="files" id="trouble"></ul>
+    <details id="slow" hidden>
+      <summary>Speed badhani hai?</summary>
+      <p>Dono phone paas rakho. Router ki jagah ek phone ka hotspot use karo, isse data seedha jaata hai.</p>
+      <p>iPhone ka hotspot: Settings, Personal Hotspot mein "Maximize Compatibility" band karo. Ye on ho to hotspot slow wale 2.4 GHz par chalta hai.</p>
+      <p>Android ka hotspot: hotspot ki settings mein Band ko 5 GHz karo.</p>
+    </details>
     <details id="quality" hidden>
       <summary>Video original quality mein chahiye?</summary>
       <p>Photos app se seedha chunne par iPhone video ko compress kar sakta hai.</p>
@@ -146,11 +153,11 @@ body.on { background: var(--yellow); }
   </section>
 </main>
 
-<script src="qr.js?v=5"></script>
-<script src="jsqr.js?v=5"></script>
-<script src="link.js?v=5"></script>
-<script src="room.js?v=5"></script>
-<script src="transfer.js?v=5"></script>
-<script src="app.js?v=5"></script>
+<script src="qr.js?v=6"></script>
+<script src="jsqr.js?v=6"></script>
+<script src="link.js?v=6"></script>
+<script src="room.js?v=6"></script>
+<script src="transfer.js?v=6"></script>
+<script src="app.js?v=6"></script>
 </body>
 </html>

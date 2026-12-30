@@ -1,16 +1,17 @@
 "use strict";
-/* Files ko 1 MB ke blocks mein baant kar saare connections par ek saath bhejna, aur doosri taraf jodna. */
+/* Files ko 256 KB ke blocks mein baant kar saare connections par ek saath bhejna, aur doosri taraf jodna. */
 
-const BLOCK = 1 << 20, PIECE = 65536 - 16;       // ek packet 64 KB: har browser itna sambhal leta hai
-const BUFFER = 3 << 20, WINDOW = 40;             // ek connection mein 3 MB, kul 40 blocks bina "mil gaya" ke
+const PIECE = 65536 - 16, BLOCK = PIECE * 4;     // ek packet 64 KB, ek block 4 packets (store.js mein bhi yahi)
+const WINDOW = 200;                              // kul 50 MB tak bina "mil gaya" ke
+const READ = 16;                                 // file se 16 blocks (4 MB) ek saath padho, ek ek karke padhna slow hota hai
 const newId = () => crypto.getRandomValues(new Uint32Array(1))[0];
 
 class Transfer extends EventTarget {
   constructor() {
     super();
     this.me = String(newId()) + newId(); this.peer = null; this.link = null;
-    this.out = []; this.in = []; this.acks = new Map(); this.attempt = 0; this.wake = []; this.disk = true;
-    this.store = new Worker("store.js?v=5");
+    this.out = []; this.in = []; this.acks = new Map(); this.wake = []; this.disk = true; this.cache = new Map();
+    this.store = new Worker("store.js?v=6");
     this.store.onmessage = e => this.stored(e.data);
     this.store.postMessage({ op: "boot", session: this.me });
   }
@@ -20,16 +21,17 @@ class Transfer extends EventTarget {
   attach(link) {
     this.link = link; this.flying = new Map();   // lane -> us par bheje hue blocks jinka jawab baaki hai
     link.addEventListener("msg", e => this.message(e.detail));
-    link.addEventListener("data", e => this.store.postMessage(e.detail, [e.detail]));
+    link.ondata = data => this.store.postMessage(data, [data]);
     link.addEventListener("lane", e => this.pump(link, e.detail));
     link.addEventListener("laneclosed", e => this.requeue(e.detail));
     link.addEventListener("down", () => { if (this.link === link) { this.link = null; this.poke(); this.changed(); } });
     for (const lane of link.lanes) this.pump(link, lane);
-    link.send({ t: "hello", me: this.me, device: DEVICE });
+    link.send({ t: "hello", me: this.me, device: DEVICE, v: VERSION });
   }
 
   message(m) {
     if (m.t === "hello") {
+      if (m.v !== VERSION) return this.dispatchEvent(new Event("oldversion"));
       if (this.peer && this.peer !== m.me) {     // koi naya phone: purani adhuri files ab poori nahi hongi
         for (const f of this.in) if (f.state === "coming") { f.state = "failed"; this.store.postMessage({ op: "drop", id: f.id }); }
         for (const f of this.out) if (f.state === "opening" || f.state === "sending") f.state = "waiting";
@@ -38,6 +40,7 @@ class Transfer extends EventTarget {
       for (const f of this.out) if (f.state === "opening" || f.state === "sending") { f.state = "opening"; this.announce(f); }
       this.next(); this.changed(); return;
     }
+    if (!this.peer) return;
     if (m.t === "file") return this.incoming(m);
     if (m.t === "drop") {
       const f = this.in.find(x => x.id === m.id);
@@ -50,9 +53,9 @@ class Transfer extends EventTarget {
       for (let n = 0; n < f.blocks; n++) if (have[n >> 3] & 1 << (n & 7)) f.got.add(n);
       f.state = "sending"; this.poke();
     } else if (m.t === "ack") {
-      for (const n of m.b) { if (f.got) f.got.add(n); for (const set of this.flying.values()) set.delete(f.id + ":" + n); }
+      for (const n of m.b) { if (f.got) f.got.add(n); for (const sent of this.flying.values()) sent.delete(f.id + ":" + n); }
       this.poke();
-    } else if (m.t === "done") { f.state = "done"; f.file = null; this.next(); }
+    } else if (m.t === "done") { f.state = "done"; f.file = null; this.forget(f); this.next(); }
     else if (m.t === "refuse") this.fail(f, m.why);
     this.changed();
   }
@@ -63,13 +66,35 @@ class Transfer extends EventTarget {
     for (const file of files) this.out.push({ id: newId(), file, name: file.name, size: file.size, type: file.type, blocks: Math.ceil(file.size / BLOCK), state: "waiting", got: new Set(), todo: [], next: 0 });
     this.next(); this.changed();
   }
-  next() {                                       // chhoti files 8 tak ek saath, taaki har file par rukna na pade
+  next() {                                       // chhoti photos 32 tak ek saath, taaki har file par rukna na pade
     if (!this.link || !this.peer) return;
-    let busy = this.out.filter(f => f.state === "opening" || f.state === "sending").length;
-    for (const f of this.out) if (busy < 8 && f.state === "waiting") { f.state = "opening"; busy++; this.announce(f); }
+    let busy = 0, bytes = 0;
+    for (const f of this.out) if (f.state === "opening" || f.state === "sending") { busy++; bytes += f.size; }
+    for (const f of this.out) if (busy < 32 && bytes < 100e6 && f.state === "waiting") { f.state = "opening"; busy++; bytes += f.size; this.announce(f); }
+    if (busy) this.tune();
   }
-  announce(f) { this.link.send({ t: "file", id: f.id, name: f.name, size: f.size, type: f.type }); }
-  forget(f) { for (const set of (this.flying || new Map()).values()) for (const key of set) if (key.startsWith(f.id + ":")) set.delete(key); }
+  /** Badi file chal rahi ho to har 1.5 second mein speed dekho. 4 aur connections se fayda ho to badhate jao, nahi to ruk jao. */
+  async tune() {
+    const link = this.link; if (link.tuning) return; link.tuning = true;
+    const sent = () => this.out.reduce((a, f) => a + this.sentBytes(f), 0), left = () => this.out.reduce((a, f) => a + (f.state === "failed" ? 0 : f.size - this.sentBytes(f)), 0);
+    await new Promise(r => setTimeout(r, 1500));
+    let best = 0, flat = 0;
+    while (this.link === link && link.lanes.length < MAX_LANES && flat < 2 && left() > 12e6) {
+      const from = sent(), t = performance.now(); await new Promise(r => setTimeout(r, 1500));
+      const rate = (sent() - from) / (performance.now() - t);
+      if (rate > best * 1.06) { best = rate; flat = 0; } else flat++;
+      if (flat < 2 && this.link === link) link.grow(link.lanes.length + 4);
+    }
+    link.tuning = false;
+  }
+  announce(f) {
+    const link = this.link; link.send({ t: "file", id: f.id, name: f.name, size: f.size, type: f.type });
+    setTimeout(() => { if (this.link === link && f.state === "opening") this.announce(f); }, 6000);       // jawab na aaye to dobara poochho
+  }
+  forget(f) {
+    for (const sent of (this.flying || new Map()).values()) for (const key of sent.keys()) if (key.startsWith(f.id + ":")) sent.delete(key);
+    for (const key of this.cache.keys()) if (key.startsWith(f.id + ":")) this.cache.delete(key);
+  }
   fail(f, why) { f.state = "failed"; f.error = why; this.forget(f); this.next(); this.poke(); this.changed(); }
   stop() {
     for (const f of this.out) if (["waiting", "opening", "sending"].includes(f.state)) {
@@ -82,9 +107,10 @@ class Transfer extends EventTarget {
   sentBytes(f) { return f.state === "done" ? f.size : Math.min(f.size, f.got.size * BLOCK); }
 
   poke() { const w = this.wake; this.wake = []; w.forEach(r => r()); }
-  sleep() { return new Promise(r => this.wake.push(r)); }
+  sleep(ms) { return new Promise(r => { this.wake.push(r); setTimeout(r, ms); }); }
 
-  take() {                                       // agla block jo kisi ne nahi uthaya
+  /** Agla block jo kisi ne nahi uthaya. */
+  take() {
     for (const f of this.out) {
       if (f.state !== "sending") continue;
       while (f.todo.length) { const n = f.todo.shift(); if (!f.got.has(n)) return [f, n]; }
@@ -92,37 +118,69 @@ class Transfer extends EventTarget {
     }
     return null;
   }
+  /** Naya kuch nahi bacha aur ye connection khaali hai: jo block kisi dheele connection par atka hai use yahan se bhi bhej do. */
+  rescue(mine) {
+    let best = null, oldest = performance.now() - 250;
+    for (const [, sent] of this.flying) if (sent !== mine) for (const [key, info] of sent) if (info.copies < 2 && info.at < oldest && !mine.has(key)) { best = [key, info]; oldest = info.at; }
+    if (!best) return null;
+    const [id, n] = best[0].split(":").map(Number), f = this.out.find(x => x.id === id);
+    best[1].copies++;
+    return f && f.state === "sending" ? [f, n] : null;
+  }
   requeue(lane) {                                // ye connection toot gaya: uske blocks baaki connections ko do
-    const set = this.flying && this.flying.get(lane); if (!set) return;
+    const sent = this.flying && this.flying.get(lane); if (!sent) return;
     this.flying.delete(lane);
-    for (const key of set) { const [id, n] = key.split(":").map(Number), f = this.out.find(x => x.id === id); if (f && f.state === "sending") f.todo.push(n); }
+    for (const key of sent.keys()) {
+      if ([...this.flying.values()].some(s => s.has(key))) continue;
+      const [id, n] = key.split(":").map(Number), f = this.out.find(x => x.id === id); if (f && f.state === "sending") f.todo.push(n);
+    }
     this.poke();
   }
 
+  /** File ka ek block. 4 MB ek saath padh kar yaad rakhte hain, aur agla 4 MB pehle se mangwa lete hain. */
+  async read(f, n) {
+    const get = part => {
+      const key = f.id + ":" + part;
+      if (!this.cache.has(key)) {
+        const start = part * READ * BLOCK;
+        const data = f.file.slice(start, Math.min(f.size, start + READ * BLOCK)).arrayBuffer(); data.catch(() => {});
+        this.cache.set(key, data);
+        while (this.cache.size > 10) this.cache.delete(this.cache.keys().next().value);
+      }
+      return this.cache.get(key);
+    };
+    const part = Math.floor(n / READ), data = get(part);
+    if ((part + 1) * READ < f.blocks) get(part + 1);
+    const from = (n - part * READ) * BLOCK;
+    return new Uint8Array(await data, from, Math.min(BLOCK, f.size - n * BLOCK));
+  }
+
   async pump(link, lane) {                       // har connection ka apna loop
-    const mine = new Set(); this.flying.set(lane, mine);
+    const mine = new Map(); this.flying.set(lane, mine);
     const alive = () => this.link === link && lane.readyState === "open";
+    const drained = () => new Promise(r => {
+      const go = () => { clearTimeout(t); lane.removeEventListener("bufferedamountlow", go); lane.removeEventListener("close", go); r(); }, t = setTimeout(go, 1000);
+      lane.addEventListener("bufferedamountlow", go); lane.addEventListener("close", go);
+    });
     while (alive()) {
-      const flying = [...this.flying.values()].reduce((a, s) => a + s.size, 0);
-      const job = flying < WINDOW ? this.take() : null;
-      if (!job) { await this.sleep(); continue; }
+      if (lane.bufferedAmount > LOW) { await drained(); continue; }       // pehle jagah, phir block uthao: tez connection ko apne aap zyada kaam milta hai
+      let flying = 0; for (const sent of this.flying.values()) flying += sent.size;
+      const job = (flying < WINDOW && this.take()) || (flying && !mine.size && this.rescue(mine));
+      if (!job) { await this.sleep(flying ? 200 : 5000); continue; }
       const [f, n] = job, key = f.id + ":" + n, start = n * BLOCK;
-      mine.add(key);
+      mine.set(key, { at: performance.now(), copies: 1 });
       let data;
-      try { data = new Uint8Array(await f.file.slice(start, Math.min(f.size, start + BLOCK)).arrayBuffer()); }
+      try { data = await this.read(f, n); }
       catch (e) { mine.delete(key); if (f.state === "sending") { link.send({ t: "drop", id: f.id }); this.fail(f, "File padh nahi paaye. Ise dobara chuno."); } continue; }
-      const attempt = ++this.attempt;
+      if (!alive()) return;
+      if (f.state !== "sending" || f.got.has(n)) { mine.delete(key); continue; }
       try {
         for (let at = 0; at < data.length; at += PIECE) {
-          if (!alive()) return;
-          if (f.state !== "sending") break;
-          if (lane.bufferedAmount > BUFFER) await new Promise(r => { const go = () => { clearTimeout(t); lane.removeEventListener("bufferedamountlow", go); lane.removeEventListener("close", go); r(); }; const t = setTimeout(go, 2000); lane.addEventListener("bufferedamountlow", go); lane.addEventListener("close", go); });
           const piece = data.subarray(at, at + PIECE), packet = new Uint8Array(16 + piece.length), head = new DataView(packet.buffer);
-          head.setUint32(0, f.id); head.setUint32(4, attempt); head.setFloat64(8, start + at); packet.set(piece, 16);
+          head.setUint32(0, f.id); head.setFloat64(8, start + at); packet.set(piece, 16);
           lane.send(packet);
         }
       } catch (e) { return; }                    // connection band: requeue() baaki sambhalega
-      if (f.state !== "sending") mine.delete(key);
     }
   }
 

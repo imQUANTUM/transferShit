@@ -7,10 +7,16 @@
  *   2. Phone B use scan karke apna "answer" QR mein dikhata hai.
  *   3. Phone A wo scan karta hai, aur dono seedha jud jaate hain.
  * (Code wale tareeke mein yahi offer/answer QR ki jagah room.js se jaate hain.)
- *   4. Pehle connection ke andar se 3 aur connections bante hain. File ke tukde charon par ek saath chalte hain.
+ *   4. Pehle connection ke andar se 15 aur connections bante hain. File ke tukde sab par ek saath chalte hain.
  */
 
-const LANES = 4;                                 // parallel connections
+/*
+ * Parallel connections. Wi-Fi par thode packet girte rehte hain, aur browser ka ek connection har baar apni speed aadhi
+ * kar deta hai. 16 connections hon to ek ke dheela padne se baaki 15 nahi rukte.
+ */
+const LANES = 16, MAX_LANES = 28;                // 16 se shuru, badi file mein fayda dikhe to 28 tak
+const LOW = 256 * 1024;                          // connection mein itna bacha ho tabhi agla block do. Zyada bharne se dheela connection data pakad kar baith jaata hai
+const VERSION = 6;                               // dono phone par website ka same version hona chahiye
 
 /* ---------- offer/answer ko chhota karna, taaki QR mein aaram se aaye ---------- */
 const b64 = {
@@ -74,7 +80,7 @@ const gathered = pc => new Promise(done => {     // saare local address aa jaane
 class Link extends EventTarget {
   constructor() {
     super();
-    this.pcs = []; this.lanes = []; this.closed = false; this.up = false; this.heard = Date.now();
+    this.pcs = []; this.lanes = []; this.closed = false; this.ondata = () => {}; this.up = false; this.heard = Date.now();
     this.session = [...crypto.getRandomValues(new Uint8Array(4))];
     this.main = this.peer(0);
     this.ctl = this.main.createDataChannel("ctl", { negotiated: true, id: 0 });
@@ -84,12 +90,12 @@ class Link extends EventTarget {
   }
 
   peer(i) {
-    const pc = new RTCPeerConnection({ iceServers: [] });      // sirf local network, bahar ka koi server nahi
+    const pc = new RTCPeerConnection({ iceServers: [], ...(Link.cert ? { certificates: [Link.cert] } : {}) });      // sirf local network, bahar ka koi server nahi
     const lane = pc.createDataChannel("data", { negotiated: true, id: 1, ordered: false });
     lane.binaryType = "arraybuffer";
-    lane.bufferedAmountLowThreshold = 1 << 20;
+    lane.bufferedAmountLowThreshold = LOW;
     lane.onopen = () => { this.lanes.push(lane); this.emit("lane", lane); };
-    lane.onmessage = e => { this.heard = Date.now(); this.emit("data", e.data); };
+    lane.onmessage = e => { this.heard = Date.now(); this.ondata(e.data); };
     lane.onclose = () => { this.lanes = this.lanes.filter(l => l !== lane); this.emit("laneclosed", lane); };
     pc.addEventListener("connectionstatechange", () => {
       if (pc.connectionState !== "failed") return;
@@ -133,11 +139,19 @@ class Link extends EventTarget {
       if (Date.now() - this.heard > 20000 && !document.hidden) this.close();
     }, 3000);
     this.emit("up");
-    if (this.host) for (let i = 1; i < LANES; i++) {           // baaki connections, isi connection ke andar se
-      const pc = this.peer(i);
-      pc.onicecandidate = e => e.candidate && this.send({ t: "ice", i, c: e.candidate });
-      await pc.setLocalDescription(await pc.createOffer());
-      this.send({ t: "sdp", i, d: pc.localDescription });
+    if (this.host) this.grow(LANES);
+  }
+
+  /** Aur connections kholo, isi connection ke andar se. Ye kaam hamesha host karta hai, guest sirf "more" bolta hai. */
+  async grow(total) {
+    if (!this.host) return this.send({ t: "more", n: total });
+    for (let i = this.pcs.length; i < Math.min(total, MAX_LANES) && !this.closed; i++) {
+      try {
+        const pc = this.peer(i);
+        pc.onicecandidate = e => e.candidate && this.send({ t: "ice", i, c: e.candidate });
+        await pc.setLocalDescription(await pc.createOffer());
+        this.send({ t: "sdp", i, d: pc.localDescription });
+      } catch (e) { return; }                                  // phone ne aur connection dene se mana kiya: jitne hain utne kaafi
     }
   }
 
@@ -145,8 +159,9 @@ class Link extends EventTarget {
     this.heard = Date.now();
     const m = JSON.parse(text);
     if (m.t === "ping") return;
+    if (m.t === "more") { if (this.host && m.n > 0) this.grow(m.n); return; }
     if (m.t !== "sdp" && m.t !== "ice") return this.emit("msg", m);
-    if (!(m.i > 0 && m.i < LANES)) return;
+    if (!(m.i > 0 && m.i < MAX_LANES)) return;
     try {
       let pc = this.pcs[m.i];
       if (!pc) { pc = this.peer(m.i); pc.onicecandidate = e => e.candidate && this.send({ t: "ice", i: m.i, c: e.candidate }); }
@@ -169,3 +184,6 @@ class Link extends EventTarget {
     this.emit("down");
   }
 }
+
+/* Sab connections ek hi certificate use karein, 16 baar naya banane mein phone ka time na jaye */
+(async () => { try { Link.cert = await RTCPeerConnection.generateCertificate({ name: "ECDSA", namedCurve: "P-256" }); } catch (e) { /* zaroori nahi */ } })();
