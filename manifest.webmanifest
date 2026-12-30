@@ -1,0 +1,1 @@
+{ "name": "Phone Transfer", "short_name": "Phone Transfer", "start_url": "./", "scope": "./", "display": "browser", "background_color": "#2340d9", "theme_color": "#2340d9", "icons": [{ "src": "icon.png", "sizes": "512x512", "type": "image/png" }] }
