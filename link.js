@@ -16,7 +16,7 @@
  */
 const LANES = 16, MAX_LANES = 28;                // 16 se shuru, badi file mein fayda dikhe to 28 tak
 const LOW = 256 * 1024;                          // connection mein itna bacha ho tabhi agla block do. Zyada bharne se dheela connection data pakad kar baith jaata hai
-const VERSION = 6;                               // dono phone par website ka same version hona chahiye
+const VERSION = 6;                               // bhejne ka tareeka. Ye tabhi badlo jab purane version ke saath files na ja sakein
 
 /* ---------- offer/answer ko chhota karna, taaki QR mein aaram se aaye ---------- */
 const b64 = {
@@ -70,6 +70,8 @@ function unpackSdp(text) {
   return { session, desc: { type: kind === 1 ? "offer" : "answer", sdp } };
 }
 
+const ipsIn = sdp => [...new Set([...sdp.matchAll(/^a=candidate:\S+ 1 udp \d+ (\d[\d.]+) \d+ typ host/gim)].map(m => m[1]))];
+
 const gathered = pc => new Promise(done => {     // saare local address aa jaane do (max 3 second)
   if (pc.iceGatheringState === "complete") return done();
   const t = setTimeout(done, 3000);
@@ -80,7 +82,7 @@ const gathered = pc => new Promise(done => {     // saare local address aa jaane
 class Link extends EventTarget {
   constructor() {
     super();
-    this.pcs = []; this.lanes = []; this.closed = false; this.ondata = () => {}; this.up = false; this.heard = Date.now();
+    this.pcs = []; this.lanes = []; this.ips = []; this.closed = false; this.ondata = () => {}; this.up = false; this.heard = Date.now();
     this.session = [...crypto.getRandomValues(new Uint8Array(4))];
     this.main = this.peer(0);
     this.ctl = this.main.createDataChannel("ctl", { negotiated: true, id: 0 });
@@ -118,14 +120,25 @@ class Link extends EventTarget {
     const { session, desc } = unpackSdp(code);
     if (desc.type !== "answer" || session.join() !== this.session.join()) return false;       // purana ya kisi aur ka QR
     if (this.main.signalingState !== "have-local-offer") return true;
+    this.ips = ipsIn(desc.sdp);
     await this.main.setRemoteDescription(desc);
     return true;
+  }
+
+  /**
+   * Doosre phone ke ek aur connection ka address jodo. Phone apna address chhupa kar ".local" naam deta hai, aur hotspot par wo naam
+   * kaam nahi karta. Isliye pehle connection se jo address pata hain unhe bhi isi port ke saath aazmao, nahi to baaki 15 kabhi nahi khulte.
+   */
+  async reach(pc, c) {
+    if (/ udp .*\.local /i.test(c.candidate)) for (const ip of this.ips)
+      await pc.addIceCandidate({ ...c, candidate: c.candidate.replace(/\S+\.local/i, ip) }).catch(() => {});
+    pc.addIceCandidate(c).catch(() => {});       // naam dhoondhne mein der lag sakti hai, uske liye mat ruko
   }
   /* Phone B */
   async answer(code) {
     const { session, desc } = unpackSdp(code);
     if (desc.type !== "offer") throw new Error("code");
-    this.session = session;
+    this.session = session; this.ips = ipsIn(desc.sdp);
     await this.main.setRemoteDescription(desc);
     await this.main.setLocalDescription(await this.main.createAnswer());
     await gathered(this.main);
@@ -166,12 +179,11 @@ class Link extends EventTarget {
       let pc = this.pcs[m.i];
       if (!pc) { pc = this.peer(m.i); pc.onicecandidate = e => e.candidate && this.send({ t: "ice", i: m.i, c: e.candidate }); }
       if (m.t === "ice") {
-        if (pc.remoteDescription) await pc.addIceCandidate(m.c); else (pc.early = pc.early || []).push(m.c);
+        if (pc.remoteDescription) await this.reach(pc, m.c); else (pc.early = pc.early || []).push(m.c);
         return;
       }
       await pc.setRemoteDescription(m.d);
-      for (const c of pc.early || []) await pc.addIceCandidate(c);
-      pc.early = [];
+      for (const c of (pc.early || []).splice(0)) await this.reach(pc, c);
       if (m.d.type === "offer") { await pc.setLocalDescription(await pc.createAnswer()); this.send({ t: "sdp", i: m.i, d: pc.localDescription }); }
     } catch (e) { console.warn("lane", m.i, e); }              // ek extra connection na bane to baaki se kaam chalega
   }

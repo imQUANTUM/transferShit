@@ -285,7 +285,7 @@ function draw() {
   else { outRate = new Rate(); view = done ? { icon: TICK, big: `${count(done)} pahunch gayi`, small: "Ab dusre phone par Save dabao. Aur bhejni ho to yahan tap karo.", part: 1 } : { icon: PLUS, big: "Photos, videos ya files chuno", small: "Bhejte waqt dono phone ki screen on rakho" }; }
   paint($("#send"), view); $("#pick").setAttribute("aria-label", view.big + ". " + view.small);
   $("#stop").hidden = !busy.length;
-  if ([outRate.rate, inRate.rate].some(r => r > 0 && r < 12e6)) $("#slow").hidden = false;       // 12 MB/s se kam: speed badhane ke tareeke dikhao
+  if ([outRate.rate, inRate.rate].some(r => r > 0 && r < 12e6)) $("#slow").hidden = false, $("#report").textContent = link ? `Abhi ${link.lanes.length} connection chalu hain.` : "";       // 12 MB/s se kam: speed badhane ke tareeke dikhao
   rows($("#trouble"), out.filter(f => f.state === "failed"), f => row(f, f.error, button("Dobara bhejo", "", () => transfer.retry(f))));
 
   const coming = got.filter(f => f.state === "coming"), box = $("#arriving"); box.hidden = !coming.length;

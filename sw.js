@@ -1,6 +1,6 @@
 "use strict";
 /* Ek baar khulne ke baad website bina internet ke bhi khulegi. Koi file badlo to V ka number yahan, index.html aur transfer.js teeno mein badhao. */
-const V = 6, CACHE = "phone-transfer-" + V;
+const V = 7, CACHE = "phone-transfer-" + V;
 const FILES = ["./", "index.html", "font.woff2", "icon.png", "manifest.webmanifest", ...["app", "link", "room", "transfer", "store", "qr", "jsqr"].map(f => `${f}.js?v=${V}`)];
 self.addEventListener("install", e => e.waitUntil((async () => {
   const cache = await caches.open(CACHE);

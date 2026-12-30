@@ -11,7 +11,7 @@ class Transfer extends EventTarget {
     super();
     this.me = String(newId()) + newId(); this.peer = null; this.link = null;
     this.out = []; this.in = []; this.acks = new Map(); this.wake = []; this.disk = true; this.cache = new Map();
-    this.store = new Worker("store.js?v=6");
+    this.store = new Worker("store.js?v=7");
     this.store.onmessage = e => this.stored(e.data);
     this.store.postMessage({ op: "boot", session: this.me });
   }
@@ -27,6 +27,19 @@ class Transfer extends EventTarget {
     link.addEventListener("down", () => { if (this.link === link) { this.link = null; this.poke(); this.changed(); } });
     for (const lane of link.lanes) this.pump(link, lane);
     link.send({ t: "hello", me: this.me, device: DEVICE, v: VERSION });
+    this.watch(link);
+  }
+  /** 12 second tak ek bhi block na pahunche to dusre phone se poochho kya kya mila hai, aur baaki dobara bhejo. */
+  async watch(link) {
+    let seen = -1, since = Date.now();
+    while (this.link === link) {
+      await new Promise(r => setTimeout(r, 2000));
+      const live = this.out.filter(f => f.state === "sending"), now = live.reduce((a, f) => a + f.got.size, 0) + this.out.length * 1e9 + live.length * 1e7;
+      if (!live.length || now !== seen || document.hidden) { seen = now; since = Date.now(); continue; }
+      if (Date.now() - since < 12000 || this.link !== link) continue;
+      since = Date.now();
+      for (const f of live) { this.forget(f); f.state = "opening"; this.announce(f); }
+    }
   }
 
   message(m) {
@@ -159,7 +172,7 @@ class Transfer extends EventTarget {
     const mine = new Map(); this.flying.set(lane, mine);
     const alive = () => this.link === link && lane.readyState === "open";
     const drained = () => new Promise(r => {
-      const go = () => { clearTimeout(t); lane.removeEventListener("bufferedamountlow", go); lane.removeEventListener("close", go); r(); }, t = setTimeout(go, 1000);
+      const go = () => { clearTimeout(t); lane.removeEventListener("bufferedamountlow", go); lane.removeEventListener("close", go); r(); }, t = setTimeout(go, 100);
       lane.addEventListener("bufferedamountlow", go); lane.addEventListener("close", go);
     });
     while (alive()) {
