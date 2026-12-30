@@ -6,10 +6,10 @@
  * code se bane ek hi "topic" par milte hain aur wahan apna address (offer/answer) dete hain. Bas itna hi.
  * Files is server se kabhi nahi jaati. Address bhi code se encrypt hota hai.
  *
- * 4 alag server ek saath use hote hain, taaki ek band ho to bhi kaam chale. ntfy.sh normal HTTPS port par hai, isliye
+ * 4 alag server ek saath use hote hain, taaki ek band ho to bhi kaam chale. PeerJS wala normal HTTPS port par hai, isliye
  * office/hotel ke un Wi-Fi par bhi chalta hai jo baaki ports rok dete hain.
  */
-const BROKERS = window.BROKERS || ["wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884/mqtt", "wss://test.mosquitto.org:8081/mqtt", "https://ntfy.sh/"];
+const BROKERS = window.BROKERS || ["wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884/mqtt", "wss://test.mosquitto.org:8081/mqtt", "wss://0.peerjs.com/peerjs"];
 const utf8 = new TextEncoder();
 
 /* ---------- MQTT ke 4 chhote packets, bas itne hi chahiye ---------- */
@@ -53,28 +53,39 @@ class Broker {
   close() { this.dead = true; clearInterval(this.ping); if (this.ws) this.ws.close(); }
 }
 
-/* ---------- ntfy.sh: sunna EventSource se, bolna normal POST se ---------- */
-class Ntfy {
-  constructor(url, topic, onData, onState) {
-    Object.assign(this, { url: url + topic.replace(/\W/g, "-"), onData, onState, ready: false, dead: false, slow: true }); this.connect();
+/* ---------- PeerJS ka free server: isi kaam ke liye bana hai, normal HTTPS port par ---------- */
+class PeerServer {
+  constructor(url, topic, onData, onState, owner) {
+    const room = topic.replace(/\W/g, "-"), rand = () => Math.random().toString(36).slice(2, 12);
+    // jis phone ka code hai uska naam fix hota hai, code dalne wala usi naam par message bhejta hai
+    Object.assign(this, { onData, onState, room, owner, id: owner ? room : room + "-" + rand(), callers: [], ready: false, dead: false, wait: 1000 });
+    this.url = `${url}?key=peerjs&id=${this.id}&token=${rand()}&version=1.5.4`; this.connect();
   }
   connect() {
     if (this.dead) return;
-    const es = this.es = new EventSource(this.url + "/sse");
-    es.onopen = () => { if (this.es === es) this.set(true); };
-    es.onmessage = e => { try { const m = JSON.parse(e.data); if (m.event === "message") this.onData(b64.from(m.message)); } catch (err) { /* kisi aur ka message */ } };
-    es.onerror = () => { if (this.es !== es) return; this.set(false); if (es.readyState === 2) setTimeout(() => this.wakeUp(), 10000); };
+    let ws; try { ws = this.ws = new WebSocket(this.url); } catch (e) { return; }
+    ws.onmessage = e => {
+      let m; try { m = JSON.parse(e.data); } catch (err) { return; }
+      if (m.type === "OPEN") { this.wait = 1000; this.set(true); this.ping = setInterval(() => ws.readyState === 1 && ws.send('{"type":"HEARTBEAT"}'), 5000); }
+      if (m.type !== "OFFER" || !m.payload || typeof m.payload.d !== "string") return;
+      if (this.owner && m.src) this.callers = [m.src, ...this.callers.filter(c => c !== m.src)].slice(0, 4);
+      try { this.onData(b64.from(m.payload.d)); } catch (err) { /* kisi aur ka message */ }
+    };
+    ws.onclose = () => { clearInterval(this.ping); if (this.ws !== ws) return; this.set(false); if (!this.dead) setTimeout(() => this.connect(), this.wait = Math.min(15000, this.wait * 2)); };
   }
   set(on) { if (this.ready !== on) { this.ready = on; this.onState(); } }
-  send(data) { if (this.ready) fetch(this.url + "?cache=no&firebase=no", { method: "POST", body: b64.to(data) }).catch(() => {}); }
-  wakeUp() { if (!this.dead && this.es.readyState === 2) this.connect(); }
-  close() { this.dead = true; this.es.close(); }
+  send(data) {
+    if (!this.ready || this.ws.readyState !== 1) return;
+    for (const dst of this.owner ? this.callers : [this.room]) this.ws.send(JSON.stringify({ type: "OFFER", dst, payload: { d: b64.to(data) } }));
+  }
+  wakeUp() { if (!this.dead && (!this.ws || this.ws.readyState > 1)) { this.wait = 1000; this.connect(); } }
+  close() { this.dead = true; clearInterval(this.ping); if (this.ws) this.ws.close(); }
 }
 
 /* ---------- ek code = ek kamra ---------- */
 class Room extends EventTarget {
-  constructor(code, me) {
-    super(); this.code = code; this.me = me; this.brokers = []; this.seen = new Set(); this.closed = false; this.count = 0;
+  constructor(code, me, owner) {
+    super(); this.code = code; this.me = me; this.owner = owner; this.brokers = []; this.seen = new Set(); this.closed = false; this.count = 0;
     this.opening = this.open();
   }
   async open() {
@@ -83,7 +94,7 @@ class Room extends EventTarget {
     this.key = await crypto.subtle.importKey("raw", bits.slice(0, 32), "AES-GCM", false, ["encrypt", "decrypt"]);
     if (this.closed) return;
     const topic = "phone-transfer/" + [...bits.slice(32)].map(b => b.toString(16).padStart(2, "0")).join("");
-    this.brokers = BROKERS.map(url => new (url.startsWith("http") ? Ntfy : Broker)(url, topic, d => this.receive(d), () => this.dispatchEvent(new Event("state"))));
+    this.brokers = BROKERS.map(url => new (url.endsWith("/peerjs") ? PeerServer : Broker)(url, topic, d => this.receive(d), () => this.dispatchEvent(new Event("state")), this.owner));
   }
   get online() { return this.brokers.some(b => b.ready); }
   whenOnline(ms) {
@@ -92,11 +103,11 @@ class Room extends EventTarget {
       const t = setTimeout(() => finish(false), ms); this.addEventListener("state", check); this.opening.then(check, () => finish(false));
     });
   }
-  async send(msg, everywhere = true) {           // ntfy.sh par kam bhejo, wahan har minute ki limit hai
+  async send(msg) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const data = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, this.key, utf8.encode(JSON.stringify({ ...msg, from: this.me, n: this.me + ":" + ++this.count }))));
     const out = new Uint8Array(12 + data.length); out.set(iv); out.set(data, 12);
-    for (const b of this.brokers) if (everywhere || !b.slow) b.send(out);
+    for (const b of this.brokers) b.send(out);
   }
   async receive(data) {
     let m;

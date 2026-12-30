@@ -116,7 +116,7 @@ function newLink() {
 
 /* ---------- is phone ka code: koi dusra phone ise dale to jawab do ---------- */
 function listen() {
-  const room = mine = new Room(freshCode(), transfer.me); let last = {};
+  const room = mine = new Room(freshCode(), transfer.me, true); let last = {};
   room.addEventListener("msg", async e => {
     const m = e.detail;
     if (m.t !== "offer" || typeof m.sdp !== "string") return;
@@ -140,7 +140,7 @@ async function join(code) {
   const at = ++turn; show(false); working("Dusra phone dhoondh raha hoon", "Code " + pretty(code));
   if (!theirs || theirs.code !== code) {
     if (theirs) theirs.close();
-    const room = theirs = new Room(code, transfer.me);
+    const room = theirs = new Room(code, transfer.me, false);
     room.addEventListener("msg", async e => {
       const m = e.detail; if (m.to !== transfer.me || theirs !== room) return;
       if (m.t === "busy") return home("Wo phone abhi kisi aur se juda hua hai.");
@@ -156,7 +156,7 @@ async function join(code) {
   if (!await room.whenOnline(12000)) { if (at === turn) tries ? rejoin() : home("Internet nahi mil raha. Dono phone par internet on karo, ya neeche se QR use karo."); return; }
   if (at !== turn) return;
   const l = newLink(), sdp = await l.offer();
-  for (let i = 0; i < 8 && trying === l && !l.got; i++) { room.send({ t: "offer", sdp }, i % 3 === 0); await new Promise(r => setTimeout(r, 1500)); }
+  for (let i = 0; i < 8 && trying === l && !l.got; i++) { room.send({ t: "offer", sdp }); await new Promise(r => setTimeout(r, 1500)); }
   if (trying !== l || l.got) return;
   if (tries) return rejoin();
   home("Is code par koi phone nahi mila. Code dobara dekho, aur dusre phone par website khuli rakho.");
@@ -362,6 +362,7 @@ if (answer) {
   card.replaceChildren(title("Code mil gaya"), note("Ab is tab ko band karke pehle wale tab par wapas jao. Wahan connection ban jayega."), button("Naya connection banao", "plain", () => home()));
 } else if (offer) guestSide(offer);
 else { home(); if (code) join(code); }
+addEventListener("hashchange", () => { if (/^#[coa]=/.test(location.hash) && !link) location.reload(); });       // page khula tha aur usi mein link khola
 
 if ("serviceWorker" in navigator && location.protocol === "https:") {
   const had = !!navigator.serviceWorker.controller;

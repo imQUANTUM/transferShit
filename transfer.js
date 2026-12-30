@@ -10,7 +10,7 @@ class Transfer extends EventTarget {
     super();
     this.me = String(newId()) + newId(); this.peer = null; this.link = null;
     this.out = []; this.in = []; this.acks = new Map(); this.attempt = 0; this.wake = []; this.disk = true;
-    this.store = new Worker("store.js?v=3");
+    this.store = new Worker("store.js?v=4");
     this.store.onmessage = e => this.stored(e.data);
     this.store.postMessage({ op: "boot", session: this.me });
   }
