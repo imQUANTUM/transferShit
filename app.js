@@ -156,7 +156,7 @@ async function join(code) {
   if (!await room.whenOnline(12000)) { if (at === turn) tries ? rejoin() : home("Internet nahi mil raha. Dono phone par internet on karo, ya neeche se QR use karo."); return; }
   if (at !== turn) return;
   const l = newLink(), sdp = await l.offer();
-  for (let i = 0; i < 8 && trying === l && !l.got; i++) { room.send({ t: "offer", sdp }); await new Promise(r => setTimeout(r, 1500)); }
+  for (let i = 0; i < 8 && trying === l && !l.got; i++) { room.send({ t: "offer", sdp }, i % 3 === 0); await new Promise(r => setTimeout(r, 1500)); }
   if (trying !== l || l.got) return;
   if (tries) return rejoin();
   home("Is code par koi phone nahi mila. Code dobara dekho, aur dusre phone par website khuli rakho.");

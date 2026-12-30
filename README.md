@@ -12,7 +12,7 @@ Do phones (iPhone, iPad, Android) ya PC ke beech photos, videos aur files seedha
 |---|---|
 | `index.html` | Page aur design |
 | `app.js` | Buttons, QR, progress, Save |
-| `room.js` | 6 number ke code se do phones ko milana (public MQTT server, sirf address encrypt karke) |
+| `room.js` | 6 number ke code se do phones ko milana (public message server, sirf address encrypt karke) |
 | `link.js` | Phones ke beech seedha connection |
 | `transfer.js` | File ko tukdon mein bhejna aur jodna |
 | `store.js` | Aayi hui file ko storage mein likhna |

@@ -6,9 +6,10 @@
  * code se bane ek hi "topic" par milte hain aur wahan apna address (offer/answer) dete hain. Bas itna hi.
  * Files is server se kabhi nahi jaati. Address bhi code se encrypt hota hai.
  *
- * 3 alag server ek saath use hote hain, taaki ek band ho to bhi kaam chale.
+ * 4 alag server ek saath use hote hain, taaki ek band ho to bhi kaam chale. ntfy.sh normal HTTPS port par hai, isliye
+ * office/hotel ke un Wi-Fi par bhi chalta hai jo baaki ports rok dete hain.
  */
-const BROKERS = window.BROKERS || ["wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884/mqtt", "wss://test.mosquitto.org:8081/mqtt"];
+const BROKERS = window.BROKERS || ["wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884/mqtt", "wss://test.mosquitto.org:8081/mqtt", "https://ntfy.sh/"];
 const utf8 = new TextEncoder();
 
 /* ---------- MQTT ke 4 chhote packets, bas itne hi chahiye ---------- */
@@ -52,6 +53,24 @@ class Broker {
   close() { this.dead = true; clearInterval(this.ping); if (this.ws) this.ws.close(); }
 }
 
+/* ---------- ntfy.sh: sunna EventSource se, bolna normal POST se ---------- */
+class Ntfy {
+  constructor(url, topic, onData, onState) {
+    Object.assign(this, { url: url + topic.replace(/\W/g, "-"), onData, onState, ready: false, dead: false, slow: true }); this.connect();
+  }
+  connect() {
+    if (this.dead) return;
+    const es = this.es = new EventSource(this.url + "/sse");
+    es.onopen = () => { if (this.es === es) this.set(true); };
+    es.onmessage = e => { try { const m = JSON.parse(e.data); if (m.event === "message") this.onData(b64.from(m.message)); } catch (err) { /* kisi aur ka message */ } };
+    es.onerror = () => { if (this.es !== es) return; this.set(false); if (es.readyState === 2) setTimeout(() => this.wakeUp(), 10000); };
+  }
+  set(on) { if (this.ready !== on) { this.ready = on; this.onState(); } }
+  send(data) { if (this.ready) fetch(this.url + "?cache=no&firebase=no", { method: "POST", body: b64.to(data) }).catch(() => {}); }
+  wakeUp() { if (!this.dead && this.es.readyState === 2) this.connect(); }
+  close() { this.dead = true; this.es.close(); }
+}
+
 /* ---------- ek code = ek kamra ---------- */
 class Room extends EventTarget {
   constructor(code, me) {
@@ -64,7 +83,7 @@ class Room extends EventTarget {
     this.key = await crypto.subtle.importKey("raw", bits.slice(0, 32), "AES-GCM", false, ["encrypt", "decrypt"]);
     if (this.closed) return;
     const topic = "phone-transfer/" + [...bits.slice(32)].map(b => b.toString(16).padStart(2, "0")).join("");
-    this.brokers = BROKERS.map(url => new Broker(url, topic, d => this.receive(d), () => this.dispatchEvent(new Event("state"))));
+    this.brokers = BROKERS.map(url => new (url.startsWith("http") ? Ntfy : Broker)(url, topic, d => this.receive(d), () => this.dispatchEvent(new Event("state"))));
   }
   get online() { return this.brokers.some(b => b.ready); }
   whenOnline(ms) {
@@ -73,11 +92,11 @@ class Room extends EventTarget {
       const t = setTimeout(() => finish(false), ms); this.addEventListener("state", check); this.opening.then(check, () => finish(false));
     });
   }
-  async send(msg) {
+  async send(msg, everywhere = true) {           // ntfy.sh par kam bhejo, wahan har minute ki limit hai
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const data = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, this.key, utf8.encode(JSON.stringify({ ...msg, from: this.me, n: this.me + ":" + ++this.count }))));
     const out = new Uint8Array(12 + data.length); out.set(iv); out.set(data, 12);
-    for (const b of this.brokers) b.send(out);
+    for (const b of this.brokers) if (everywhere || !b.slow) b.send(out);
   }
   async receive(data) {
     let m;
