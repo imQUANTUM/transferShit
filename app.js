@@ -45,7 +45,6 @@ const codeIn = (text, kind) => (new RegExp(`#${kind}=([\\w-]{60,})`).exec(text) 
 const card = $("#card");
 const title = t => el("h2", { textContent: t }), step = t => el("h3", { textContent: t }), note = t => el("p", { className: "note", textContent: t });
 const button = (text, cls, fn) => { const b = el("button", { type: "button", className: cls, textContent: text }); b.onclick = fn; return b; };
-const choice = (big, small, cls, fn) => { const b = button("", "choice " + cls, fn); b.append(el("b", { textContent: big }), el("span", { textContent: small })); return b; };
 const help = (question, ...lines) => el("details", {}, el("summary", { textContent: question }), ...lines);
 function qrOf(text) {
   const q = qrcode(0, "L"); q.addData(text, "Byte"); q.make();
@@ -53,84 +52,174 @@ function qrOf(text) {
   d.innerHTML = q.createSvgTag({ cellSize: 8, margin: 0, scalable: true }); return d;
 }
 
-function start(problem) {
-  turn++; closeCamera(); if (link) { const l = link; link = null; l.close(); }
+/* link = chalu connection, trying = jo abhi ban raha hai, mine = is phone ke code ka kamra, theirs = dusre phone ke code ka kamra */
+let trying = null, mine = null, theirs = null, tries = 0;
+const freshCode = () => String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, "0");
+const pretty = code => code.slice(0, 3) + " " + code.slice(3);
+const NOPATH = "Connection nahi bana. Dekho ki dono phone same Wi-Fi ya hotspot par hain, aur VPN band hai.";
+const LOST = "Connection toot gaya. Jo files baaki hain wo wahin se aage chalengi.";
+const drop = l => { if (trying === l) trying = null; if (l) l.close(); };
+const giveUp = l => { if (trying === l && l) { drop(l); if (!link) l.onfail(); } };       // ye koshish nahi bani: user ko batao
+
+/* Shuru ki screen: upar is phone ka code, neeche dusre ka code dalne ki jagah */
+function home(problem) {
+  turn++; closeCamera(); drop(trying); if (theirs) { theirs.close(); theirs = null; }
   show(false);
-  if (!window.RTCPeerConnection) return card.replaceChildren(title("Ye browser purana hai"), note("iPhone par Safari aur Android par Chrome mein kholo, aur browser update karo."));
-  card.replaceChildren(title(transfer.peer ? "Dobara jodo" : "Dusra phone jodo"),
-    ...(problem ? [el("p", { className: "bad", textContent: problem, role: "alert" })] : []),
-    choice("QR dikhao", "Dusra phone ise apne Camera se scan karega.", "first", hostSide),
-    choice("QR scan karo", "Agar dusre phone par QR pehle se dikh raha hai.", "", () => guestScan()),
+  if (!window.RTCPeerConnection || !window.crypto || !crypto.subtle) return card.replaceChildren(title("Ye browser purana hai"), note("iPhone par Safari aur Android par Chrome mein kholo, aur browser update karo."));
+  if (!mine) listen();
+  const digits = el("p", { id: "code", textContent: pretty(mine.code) }), state = note("");
+  const input = el("input", { id: "enter", type: "text", inputMode: "numeric", autocomplete: "off", maxLength: 7, placeholder: "000 000" });
+  input.setAttribute("aria-label", "Dusre phone ka 6 number ka code");
+  input.oninput = () => {
+    const n = input.value.replace(/\D/g, "").slice(0, 6); input.value = n.length > 3 ? pretty(n) : n;
+    if (n.length === 6) { input.blur(); join(n); }
+  };
+  const at = turn, room = mine, paintState = () => {
+    if (at !== turn) return room.removeEventListener("state", paintState);
+    state.textContent = room.online ? "Dusre phone par yahi website kholo aur ye code dalo." : "Code chalu ho raha hai, ek pal ruko.";
+  };
+  room.addEventListener("state", paintState); paintState();
+  setTimeout(() => { if (at === turn && !room.online) state.textContent = "Internet nahi mil raha. Jodne ke liye dono phone par internet chahiye, ya neeche se QR use karo."; }, 9000);
+  const share = button("Website ka link bhejo", "plain", async () => {
+    const url = `${HOME}#c=${mine.code}`;
+    try { if (navigator.share) await navigator.share({ url }); else { await navigator.clipboard.writeText(url); share.textContent = "Link copy ho gaya"; } } catch (e) { /* user ne band kar diya */ }
+  });
+  card.replaceChildren(...(problem ? [el("p", { className: "bad", textContent: problem, role: "alert" })] : []),
+    title("Is phone ka code"), digits, state, share,
+    el("hr"), title("Ya dusre phone ka code dalo"), input,
     note("Dono phone same Wi-Fi par hone chahiye, ya ek phone dusre ke hotspot par."),
     help("Wi-Fi nahi hai? Hotspot se jodo",
-      note("Android ka hotspot: Settings > Hotspot on karo, 5 GHz band chuno (fast hota hai), phir iPhone ko us Wi-Fi se jodo."),
-      note("iPhone ka hotspot: Settings > Personal Hotspot on karo, phir Android ko us Wi-Fi se jodo."),
-      note("Files seedha phone se phone jaati hain, isliye transfer mein mobile data nahi lagta.")));
+      note("iPhone ka hotspot: Settings > Personal Hotspot on karo, phir dusre phone ko us Wi-Fi se jodo."),
+      note("Android ka hotspot: Settings > Hotspot on karo, 5 GHz band chuno (fast hota hai), phir dusre phone ko us Wi-Fi se jodo."),
+      note("Files seedha phone se phone jaati hain, isliye transfer mein mobile data nahi lagta.")),
+    help("Internet nahi chal raha? QR se jodo", button("QR dikhao", "go", hostSide), button("QR scan karo", "go", () => guestScan())));
 }
+const working = (big, small) => card.replaceChildren(title(big), note(small), button("Wapas", "plain", () => home()));
 
 function newLink() {
-  const l = new Link(); link = l;
+  const l = new Link(); drop(trying); trying = l;
+  l.onfail = () => home(NOPATH);
   l.addEventListener("up", () => {
-    if (link !== l) return;
-    turn++; transfer.attach(l); show(true); keepAwake();
+    if (trying !== l) return;
+    const old = link; link = l; trying = null; tries = 0; turn++;
+    transfer.attach(l); if (old) old.close(); show(true); draw(); keepAwake();
     setTimeout(() => { if (link === l) closeCamera(); }, 8000);      // baaki connections banne tak camera permission kaam aati hai
   });
-  l.addEventListener("down", () => { if (link === l) { link = null; start("Connection toot gaya. Dobara jodo, jo files baaki hain wo wahin se aage chalengi."); } });
+  l.addEventListener("down", () => {
+    if (trying === l) return giveUp(l);
+    if (link !== l) return;
+    link = null;
+    if (theirs) { show(false); rejoin(); } else home(LOST + (mine && mine.used ? " Dusra phone apne aap dobara judega." : ""));
+  });
   return l;
 }
-function watchdog(l, ms) {
-  setTimeout(() => { if (link === l && !l.up) start("Connection nahi bana. Dekho ki dono phone same Wi-Fi ya hotspot par hain, aur VPN band hai."); }, ms);
+
+/* ---------- is phone ka code: koi dusra phone ise dale to jawab do ---------- */
+function listen() {
+  const room = mine = new Room(freshCode(), transfer.me); let last = {};
+  room.addEventListener("msg", async e => {
+    const m = e.detail;
+    if (m.t !== "offer" || typeof m.sdp !== "string") return;
+    if (link && link.up && transfer.peer !== m.from) return room.send({ t: "busy", to: m.from });
+    if (last.sdp === m.sdp) { if (last.answer) room.send({ t: "answer", to: m.from, sdp: last.answer }); return; }       // wahi offer dobara aaya: jawab raste mein kho gaya hoga
+    if (theirs && !link && transfer.me < m.from) return;          // dono ne ek saath ek dusre ka code dala: ek hi raasta chalne do
+    const mineNow = last = { sdp: m.sdp }; if (theirs && !link) { theirs.close(); theirs = null; }
+    if (!link) { turn++; working("Dusra phone mil gaya", "Jud raha hai, ek pal ruko."); }
+    const l = newLink();
+    try { last.answer = await l.answer(m.sdp); } catch (err) { drop(l); return; }
+    if (trying !== l || last !== mineNow) return;
+    room.used = true; room.send({ t: "answer", to: m.from, sdp: last.answer });
+    l.onfail = () => stuck(() => room.send({ t: "again", to: m.from }));
+    setTimeout(() => giveUp(l), 14000);
+  });
 }
 
-/* Phone A: apna QR dikhao, saath mein camera taiyaar rakho */
+/* ---------- dusre phone ka code dala ---------- */
+async function join(code) {
+  if (mine && code === mine.code) return home("Ye to isi phone ka code hai. Dusre phone par jo code dikh raha hai wo yahan dalo.");
+  const at = ++turn; show(false); working("Dusra phone dhoondh raha hoon", "Code " + pretty(code));
+  if (!theirs || theirs.code !== code) {
+    if (theirs) theirs.close();
+    const room = theirs = new Room(code, transfer.me);
+    room.addEventListener("msg", async e => {
+      const m = e.detail; if (m.to !== transfer.me || theirs !== room) return;
+      if (m.t === "busy") return home("Wo phone abhi kisi aur se juda hua hai.");
+      if (m.t === "again" && !link) return join(code);
+      if (m.t !== "answer" || !trying || !trying.host || trying.got) return;
+      const l = trying;
+      try { if (!await l.accept(m.sdp)) return; } catch (err) { return; }
+      l.got = true; l.onfail = () => stuck(() => join(code)); if (!link) working("Dusra phone mil gaya", "Jud raha hai, ek pal ruko.");
+      setTimeout(() => giveUp(l), 12000);
+    });
+  }
+  const room = theirs;
+  if (!await room.whenOnline(12000)) { if (at === turn) tries ? rejoin() : home("Internet nahi mil raha. Dono phone par internet on karo, ya neeche se QR use karo."); return; }
+  if (at !== turn) return;
+  const l = newLink(), sdp = await l.offer();
+  for (let i = 0; i < 8 && trying === l && !l.got; i++) { room.send({ t: "offer", sdp }); await new Promise(r => setTimeout(r, 1500)); }
+  if (trying !== l || l.got) return;
+  if (tries) return rejoin();
+  home("Is code par koi phone nahi mila. Code dobara dekho, aur dusre phone par website khuli rakho.");
+}
+
+/* Connection toota: jis phone ne code dala tha wo khud dobara jodta hai */
+async function rejoin() {
+  const room = theirs;
+  if (!room || ++tries > 12) { tries = 0; return home(LOST + " Code dobara dalo."); }
+  working("Dobara jod raha hoon", LOST);
+  await new Promise(r => setTimeout(r, tries > 1 ? 3000 : 300));
+  if (theirs === room && !link && !trying) { room.wakeUp(); join(room.code); }
+}
+
+/* Phone mil gaya par seedha raasta nahi bana */
+function stuck(again) {
+  if (tries) return theirs ? rejoin() : home(LOST);
+  turn++;
+  card.replaceChildren(title("Phone mil gaya, par jud nahi paaya"),
+    note("Dekho ki dono phone same Wi-Fi ya hotspot par hain, aur VPN band hai."),
+    note("Hotspot Android ka hai to us Android phone par ye button dabao. Camera ki permission milne par hi browser hotspot ka address batata hai. Koi photo nahi li jaati."),
+    button("Permission do aur dobara jodo", "go", async () => { try { closeCamera(); await openCamera(); } catch (e) { /* bina permission ke bhi ek baar aur try */ } working("Dobara jod raha hoon", "Ek pal ruko."); again(); }),
+    button("Wapas", "plain", () => home()));
+}
+
+/* ---------- QR (sirf jab internet na ho) ---------- */
+const watchdog = (l, ms) => setTimeout(() => giveUp(l), ms);
 async function hostSide() {
-  const mine = ++turn;
+  const at = ++turn;
   card.replaceChildren(title("Camera ki permission do"), note("Isse dusre phone ka QR scan hoga aur dono phone Wi-Fi par ek dusre ko dhoondh payenge. Koi photo save nahi hoti."));
   let noCamera = false;
   try { await openCamera(); } catch (e) { noCamera = true; }
-  if (mine !== turn) return closeCamera();
+  if (at !== turn) return closeCamera();
   const l = newLink(), code = await l.offer();
-  if (link !== l) return;
+  if (trying !== l) return;
   localStorage.removeItem("pt-answer");
   const got = async text => {
-    const c = codeIn(text, "a"); if (!c || link !== l) return false;
+    const c = codeIn(text, "a"); if (!c || trying !== l) return false;
     try { if (!await l.accept(c)) return false; } catch (e) { return false; }
-    turn++; card.replaceChildren(title("Jud raha hai"), note("Ek pal ruko.")); watchdog(l, 15000);
+    turn++; working("Jud raha hai", "Ek pal ruko."); watchdog(l, 15000);
     return true;
   };
-  const paste = el("input", { type: "text", placeholder: "Dusre phone ka link", ariaLabel: "Dusre phone ka link" });
-  paste.oninput = () => got(paste.value);
   hostSide.got = got;
   card.replaceChildren(step("1. Dusre phone ke Camera se ye scan karo"), qrOf(`${HOME}#o=${code}`),
     step("2. Phir is phone ka camera dusre phone ke QR par le jao"),
     noCamera ? el("p", { className: "bad", textContent: "Camera nahi khula. Dusre phone ka QR is phone ke normal Camera app se scan karo, phir isi page par wapas aao." }) : viewfinder(got),
-    help("Camera se nahi ho raha?", note("Dusre phone par 'Link bhejo' dabao aur wo link yahan paste karo."), paste),
-    button("Wapas", "plain", () => start()));
+    button("Wapas", "plain", () => home()));
 }
-
-/* Phone B: A ka QR padh liya, ab apna QR dikhao */
 async function guestSide(code) {
   turn++;
-  const l = newLink(); let mine;
+  const l = newLink(); let reply;
   card.replaceChildren(title("Taiyaar ho raha hai"));
-  try { mine = await l.answer(code); } catch (e) { return start("Ye QR purana ya adhura hai. Dusre phone par naya QR banao."); }
-  if (link !== l) return;
-  const url = `${HOME}#a=${mine}`;
-  const share = button("Link bhejo", "go", async () => {
-    try { if (navigator.share) await navigator.share({ url }); else { await navigator.clipboard.writeText(url); share.textContent = "Link copy ho gaya"; } } catch (e) { /* user ne band kar diya */ }
-  });
-  card.replaceChildren(title("Ab ye QR pehle wale phone ko dikhao"), qrOf(url), note("Pehle wale phone ka camera ise apne aap padh lega aur dono jud jayenge."),
-    help("Camera se nahi ho raha?", note("Ye link pehle wale phone par bhejo (WhatsApp ya kisi bhi tarah) aur wahan paste karo."), share),
-    button("Wapas", "plain", () => start()));
+  try { reply = await l.answer(code); } catch (e) { return home("Ye QR purana ya adhura hai. Dusre phone par naya QR banao."); }
+  if (trying !== l) return;
+  card.replaceChildren(title("Ab ye QR pehle wale phone ko dikhao"), qrOf(`${HOME}#a=${reply}`), note("Pehle wale phone ka camera ise apne aap padh lega aur dono jud jayenge."), button("Wapas", "plain", () => home()));
   watchdog(l, 180000);
 }
 async function guestScan() {
-  const mine = ++turn;
+  const at = ++turn;
   card.replaceChildren(title("Camera ki permission do"));
-  try { await openCamera(); } catch (e) { return mine === turn && start("Camera nahi khula. Phone ke normal Camera app se dusre phone ka QR scan karo."); }
-  if (mine !== turn) return closeCamera();
-  card.replaceChildren(title("Dusre phone ka QR scan karo"), viewfinder(async text => { const c = codeIn(text, "o"); if (!c) return false; guestSide(c); return true; }),
-    button("Wapas", "plain", () => start()));
+  try { await openCamera(); } catch (e) { return at === turn && home("Camera nahi khula. Phone ke normal Camera app se dusre phone ka QR scan karo."); }
+  if (at !== turn) return closeCamera();
+  card.replaceChildren(title("Dusre phone ka QR scan karo"), viewfinder(async text => { const c = codeIn(text, "o"); if (!c) return false; guestSide(c); return true; }), button("Wapas", "plain", () => home()));
 }
 
 function show(on) {
@@ -251,6 +340,7 @@ async function keepAwake() { try { if (navigator.wakeLock && !document.hidden &&
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
   if (link) { link.heard = Date.now(); if (link.up) keepAwake(); }
+  for (const room of [mine, theirs]) if (room) room.wakeUp();
   handed();
 });
 addEventListener("beforeunload", e => {
@@ -264,13 +354,18 @@ addEventListener("storage", e => { if (e.key === "pt-answer") handed(); });
 let queued = false;
 transfer.addEventListener("change", () => { if (!queued) { queued = true; setTimeout(() => { queued = false; draw(); }, 100); } });
 
-const offer = codeIn(location.hash, "o"), answer = codeIn(location.hash, "a");
+const offer = codeIn(location.hash, "o"), answer = codeIn(location.hash, "a"), code = (/#c=(\d{6})$/.exec(location.hash) || [])[1];
 if (location.hash) history.replaceState(null, "", HOME);
 draw();
 if (answer) {
   localStorage.setItem("pt-answer", "#a=" + answer);
-  card.replaceChildren(title("Code mil gaya"), note("Ab is tab ko band karke pehle wale tab par wapas jao. Wahan connection ban jayega."), button("Naya connection banao", "plain", () => start()));
+  card.replaceChildren(title("Code mil gaya"), note("Ab is tab ko band karke pehle wale tab par wapas jao. Wahan connection ban jayega."), button("Naya connection banao", "plain", () => home()));
 } else if (offer) guestSide(offer);
-else start();
+else { home(); if (code) join(code); }
 
-if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+if ("serviceWorker" in navigator && location.protocol === "https:") {
+  const had = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+  // website ka naya version aaya: agar kuch chal nahi raha to usi waqt naya kholo
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (had && !link && !trying && !transfer.in.length && !transfer.out.length) location.reload(); });
+}

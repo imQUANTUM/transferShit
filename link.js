@@ -6,6 +6,7 @@
  *   1. Phone A apna "offer" (address + secret) QR mein dikhata hai.
  *   2. Phone B use scan karke apna "answer" QR mein dikhata hai.
  *   3. Phone A wo scan karta hai, aur dono seedha jud jaate hain.
+ * (Code wale tareeke mein yahi offer/answer QR ki jagah room.js se jaate hain.)
  *   4. Pehle connection ke andar se 3 aur connections bante hain. File ke tukde charon par ek saath chalte hain.
  */
 
@@ -35,6 +36,9 @@ function packSdp(desc, session) {
   return b64.to(out);
 }
 
+/* Sirf ghar ke andar wale (local) address maano. Isse internet par baitha koi aur is connection mein nahi ghus sakta. */
+const isLocal = ip => /\.local$|^(10|192\.168|169\.254|172\.(1[6-9]|2\d|3[01])|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.|^f(e80|c|d)[0-9a-f]*:/i.test(ip);
+
 function unpackSdp(text) {
   const b = b64.from(text); let i = 0;
   const kind = b[i++], session = [...b.slice(i, i += 4)];
@@ -49,7 +53,10 @@ function unpackSdp(text) {
     else if (t === 7) ip = [...b.slice(i, i += 16)].map(x => x.toString(16).padStart(2, "0")).join("").replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, "$1-$2-$3-$4-$5") + ".local";
     else if (t === 6) { ip = str(); if (!/^[0-9a-f:]+$/i.test(ip)) throw new Error("code"); }
     else throw new Error("code");
-    lines.push(`a=candidate:${lines.length + 1} 1 udp ${2122260223 - lines.length * 256} ${ip} ${b[i] << 8 | b[i + 1]} typ host`); i += 2;
+    const port = b[i] << 8 | b[i + 1]; i += 2;
+    // iPhone apna asli address chhupata hai (.local). Agar hotspot iPhone ka hai to uska address hamesha 172.20.10.1 hota hai.
+    for (const x of t === 7 ? [ip, "172.20.10.1"] : [ip])
+      if (isLocal(x)) lines.push(`a=candidate:${lines.length + 1} 1 udp ${2122260223 - lines.length * 256} ${x} ${port} typ host`);
   }
   const sdp = ["v=0", "o=- 1 2 IN IP4 127.0.0.1", "s=-", "t=0 0", "a=group:BUNDLE 0", "m=application 9 UDP/DTLS/SCTP webrtc-datachannel", "c=IN IP4 0.0.0.0",
     ...lines, `a=ice-ufrag:${ufrag}`, `a=ice-pwd:${pwd}`, "a=fingerprint:sha-256 " + hex.join(":").toUpperCase(),

@@ -96,6 +96,11 @@ details p { max-width: 62ch; margin-bottom: 10px; }
 .card h3 { margin: 6px 0 0; font-size: 21px; font-weight: 700; line-height: 1.25; }
 .card input { width: 100%; font-size: 17px; padding: 12px 14px; border: 2px solid var(--ink); border-radius: 8px; background: #fff; }
 .bad { background: var(--yellow); color: var(--ink); padding: 14px 16px; border-radius: 8px; font-weight: 500; }
+#code { font-size: clamp(56px, 19vw, 92px); font-weight: 800; line-height: 1; letter-spacing: .01em; color: var(--blue); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.card #enter { font-size: 40px; font-weight: 700; letter-spacing: .06em; text-align: center; min-height: 72px; font-variant-numeric: tabular-nums; }
+.card #enter::placeholder { color: rgba(16, 27, 59, .28); }
+.card hr { width: 100%; border: 0; border-top: 2px solid rgba(16, 27, 59, .14); margin: 4px 0; }
+.card details .go { margin: 4px 8px 8px 0; }
 .rowbtns { display: grid; gap: 6px; justify-items: end; }
 .files .small { min-height: 0; padding: 4px 0; background: none !important; color: inherit !important; text-decoration: underline; text-underline-offset: 3px; font-size: 16px; font-weight: 500; }
 
@@ -140,10 +145,11 @@ body.on { background: var(--yellow); }
   </section>
 </main>
 
-<script src="qr.js"></script>
-<script src="jsqr.js"></script>
-<script src="link.js"></script>
-<script src="transfer.js"></script>
-<script src="app.js"></script>
+<script src="qr.js?v=2"></script>
+<script src="jsqr.js?v=2"></script>
+<script src="link.js?v=2"></script>
+<script src="room.js?v=2"></script>
+<script src="transfer.js?v=2"></script>
+<script src="app.js?v=2"></script>
 </body>
 </html>
